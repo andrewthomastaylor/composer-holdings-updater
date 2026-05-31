@@ -1,0 +1,21 @@
+{
+  "symphonies": [
+    {
+      "id": "Zt5lcECFHBUojJsmtQ3T",
+      "blocks": [
+        {
+          "block_id": "6b1d61e3-6c60-46af-b971-9ccd914c1abc",
+          "group_name": "SP500 TOP 100 + SPY 90D",
+          "source_etf": "SPY",
+          "top_n": 100
+        },
+        {
+          "block_id": "d1cb957b-e702-480e-bb79-6afda59c98b9",
+          "group_name": "SP500 TOP 100 + SPY 20D",
+          "source_etf": "SPY",
+          "top_n": 100
+        }
+      ]
+    }
+  ]
+}

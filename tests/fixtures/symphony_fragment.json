@@ -1,0 +1,50 @@
+{
+  "description": "Test symphony",
+  "children": [
+    {
+      "id": "root-wt",
+      "step": "wt-cash-equal",
+      "children": [
+        {
+          "id": "test-group-abc123",
+          "step": "group",
+          "name": "TEST BLOCK",
+          "children": [
+            {
+              "id": "wt-inner",
+              "step": "wt-cash-equal",
+              "children": [
+                {
+                  "id": "filter-abc123",
+                  "step": "filter",
+                  "select-fn": "top",
+                  "select-n": "5",
+                  "sort-by-fn": "moving-average-return",
+                  "sort-by-fn-params": {"window": 90},
+                  "weight": {"num": 100, "den": 100},
+                  "collapsed?": true,
+                  "children": [
+                    {
+                      "id": "existing-uuid-aapl",
+                      "step": "asset",
+                      "ticker": "AAPL",
+                      "exchange": "XNAS",
+                      "name": "Apple Inc"
+                    },
+                    {
+                      "id": "existing-uuid-msft",
+                      "step": "asset",
+                      "ticker": "MSFT",
+                      "exchange": "XNAS",
+                      "name": "Microsoft Corporation"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
