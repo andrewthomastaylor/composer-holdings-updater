@@ -215,7 +215,10 @@ def run(
             try:
                 put_symphony(symphony_id, updated_json, composer_key_id, composer_key_secret)
                 print(f"  PUT to Composer API: OK")
-            except (ComposerAuthError, ComposerAPIError, Exception) as e:
+            except ComposerAuthError as e:
+                logger.error(f"Auth error — aborting run: {e}")
+                return 1
+            except (ComposerAPIError, Exception) as e:
                 logger.error(f"PUT failed for {symphony_id}: {e}")
                 had_failure = True
 
