@@ -73,6 +73,14 @@ def test_fetch_raises_on_http_error():
         fetch("IWM")
 
 
-def test_fetch_raises_for_unconfigured_etf():
-    with pytest.raises(FetcherValidationError, match="not configured"):
+@responses.activate
+def test_fetch_raises_for_unknown_etf():
+    # Discovery request returns empty list — no product ID found
+    responses.add(
+        responses.GET,
+        "https://www.ishares.com/us/util/qfs",
+        json=[],
+        status=200,
+    )
+    with pytest.raises(FetcherValidationError, match="Could not find iShares product ID"):
         fetch("UNKNOWN_ETF")

@@ -1,45 +1,79 @@
 import io
+import logging
 import requests
 import pandas as pd
 from fetchers import Holding, FetcherValidationError
 
-ISHARES_PRODUCT_IDS = {
+logger = logging.getLogger(__name__)
+
+# Fast-path cache — populated at startup and by discovery
+ISHARES_PRODUCT_IDS: dict[str, str] = {
     # Broad market
-    "IWM": "239726",   # Russell 2000
-    "IWB": "239707",   # Russell 1000
-    "IWD": "239708",   # Russell 1000 Value
-    "IWF": "239709",   # Russell 1000 Growth
-    "IWN": "239719",   # Russell 2000 Value
-    "IWO": "239720",   # Russell 2000 Growth
-    "IVV": "239725",   # S&P 500
-    "IJH": "239765",   # S&P MidCap 400
-    "IJR": "239774",   # S&P SmallCap 600
-    # Factor ETFs
-    "MTUM": "251614",  # MSCI USA Momentum Factor
-    "QUAL": "251616",  # MSCI USA Quality Factor
-    "VLUE": "251615",  # MSCI USA Value Factor
-    "SIZE": "251617",  # MSCI USA Size Factor
-    "USMV": "239695",  # MSCI Min Vol USA
+    "IWM": "239726",
+    "IWB": "239707",
+    "IWD": "239708",
+    "IWF": "239709",
+    "IWN": "239719",
+    "IWO": "239720",
+    "IVV": "239725",
+    "IJH": "239765",
+    "IJR": "239774",
+    # Factor
+    "MTUM": "251614",
+    "QUAL": "251616",
+    "VLUE": "251615",
+    "SIZE": "251617",
+    "USMV": "239695",
     # International
-    "EFA": "239623",   # MSCI EAFE
-    "EEM": "239637",   # MSCI Emerging Markets
-    "EFV": "239628",   # MSCI EAFE Value
-    "EFG": "239624",   # MSCI EAFE Growth
+    "EFA": "239623",
+    "EEM": "239637",
+    "EFV": "239628",
+    "EFG": "239624",
 }
 
-# Fixed legacy timestamp in the iShares CSV URL path — value does not affect the response
+# Fixed legacy timestamp in the iShares CSV URL — value does not affect response
 _ISHARES_TIMESTAMP = "1467271812596"
+_SEARCH_URL = "https://www.ishares.com/us/util/qfs"
+
+
+def _discover_product_id(etf: str, timeout: int = 30) -> str:
+    """Look up iShares product ID for an unknown ETF via their search API."""
+    params = {
+        "format": "json",
+        "productView": "etf",
+        "type": "fund",
+        "name": etf,
+    }
+    headers = {"User-Agent": "Mozilla/5.0"}
+    try:
+        resp = requests.get(_SEARCH_URL, params=params, headers=headers, timeout=timeout)
+        resp.raise_for_status()
+        results = resp.json()
+        # results is a list; find exact ticker match in productPageUrl
+        for item in results:
+            url = item.get("productPageUrl", "")
+            # URL shape: /us/products/{productId}/{ticker}/...
+            parts = url.strip("/").split("/")
+            if len(parts) >= 4 and parts[3].upper() == etf.upper():
+                product_id = parts[2]
+                ISHARES_PRODUCT_IDS[etf.upper()] = product_id
+                logger.info(f"Discovered iShares product ID for {etf}: {product_id}")
+                return product_id
+    except FetcherValidationError:
+        raise
+    except Exception as e:
+        logger.debug(f"iShares product ID discovery failed for {etf}: {e}")
+
+    raise FetcherValidationError(
+        f"Could not find iShares product ID for '{etf}'. "
+        f"It may not be an iShares ETF or the search API is unavailable."
+    )
 
 
 def fetch(etf: str, timeout: int = 30) -> list[Holding]:
-    """Fetch holdings for an iShares ETF via their CSV download endpoint."""
+    """Fetch holdings for any iShares ETF via their CSV download endpoint."""
     etf = etf.upper()
-    product_id = ISHARES_PRODUCT_IDS.get(etf)
-    if product_id is None:
-        raise FetcherValidationError(
-            f"iShares product ID not configured for '{etf}'. "
-            f"Add it to ISHARES_PRODUCT_IDS in fetchers/ishares.py."
-        )
+    product_id = ISHARES_PRODUCT_IDS.get(etf) or _discover_product_id(etf, timeout)
 
     url = (
         f"https://www.ishares.com/us/products/{product_id}/"
@@ -73,7 +107,6 @@ def fetch(etf: str, timeout: int = 30) -> list[Holding]:
             f"iShares CSV for {etf}: missing Ticker or Weight column. Columns: {list(df.columns)}"
         )
 
-    # Drop non-equity rows (cash, futures, etc.)
     df = df.dropna(subset=["Ticker"])
     df = df[df["Ticker"].astype(str).str.strip().ne("")]
     df = df[df["Ticker"].astype(str).str.strip().ne("-")]

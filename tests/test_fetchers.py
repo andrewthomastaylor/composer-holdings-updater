@@ -1,5 +1,6 @@
 import pytest
-from fetchers import Holding, FetcherValidationError, get_fetcher, PROVIDER_MAP
+from unittest.mock import patch, MagicMock
+from fetchers import Holding, FetcherValidationError, get_fetcher
 
 
 def test_holding_dataclass():
@@ -8,35 +9,56 @@ def test_holding_dataclass():
     assert h.weight == 7.5
 
 
+def _mock_yf(fund_family: str):
+    mock = MagicMock()
+    mock.get_info.return_value = {"fundFamily": fund_family}
+    return mock
+
+
 def test_get_fetcher_ishares():
-    fetch = get_fetcher("IWM")
-    from fetchers.ishares import fetch as expected
-    assert fetch is expected
+    with patch("fetchers.detect._cache", {}), \
+         patch("yfinance.Ticker", return_value=_mock_yf("iShares")):
+        fetch = get_fetcher("IEFA")
+        from fetchers.ishares import fetch as expected
+        assert fetch is expected
 
 
 def test_get_fetcher_ssga():
-    fetch = get_fetcher("SPY")
-    from fetchers.ssga import fetch as expected
-    assert fetch is expected
+    with patch("fetchers.detect._cache", {}), \
+         patch("yfinance.Ticker", return_value=_mock_yf("SPDR State Street Global Advisors")):
+        fetch = get_fetcher("XLC")
+        from fetchers.ssga import fetch as expected
+        assert fetch is expected
 
 
 def test_get_fetcher_vanguard():
-    fetch = get_fetcher("VTI")
-    from fetchers.vanguard import fetch as expected
-    assert fetch is expected
+    with patch("fetchers.detect._cache", {}), \
+         patch("yfinance.Ticker", return_value=_mock_yf("Vanguard")):
+        fetch = get_fetcher("VXF")
+        from fetchers.vanguard import fetch as expected
+        assert fetch is expected
 
 
-def test_get_fetcher_case_insensitive():
-    fetch_upper = get_fetcher("SPY")
-    fetch_lower = get_fetcher("spy")
-    assert fetch_upper is fetch_lower
+def test_get_fetcher_uses_cache():
+    with patch("fetchers.detect._cache", {"AAPL": "ssga"}):
+        fetch = get_fetcher("AAPL")
+        from fetchers.ssga import fetch as expected
+        assert fetch is expected
 
 
-def test_get_fetcher_unknown_raises():
-    with pytest.raises(ValueError, match="Unknown ETF 'FAKE'"):
-        get_fetcher("FAKE")
+def test_get_fetcher_unknown_provider_raises():
+    with patch("fetchers.detect._cache", {}), \
+         patch("yfinance.Ticker", return_value=_mock_yf("ARK Investment Management")):
+        with pytest.raises(FetcherValidationError, match="not yet supported"):
+            get_fetcher("ARKK")
+
+
+def test_get_fetcher_no_fund_family_raises():
+    with patch("fetchers.detect._cache", {}), \
+         patch("yfinance.Ticker", return_value=_mock_yf(None)):
+        with pytest.raises(FetcherValidationError):
+            get_fetcher("UNKNOWN")
 
 
 def test_fetcher_validation_error_is_exception():
-    err = FetcherValidationError("no rows")
-    assert isinstance(err, Exception)
+    assert isinstance(FetcherValidationError("x"), Exception)
