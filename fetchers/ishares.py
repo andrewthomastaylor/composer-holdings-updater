@@ -4,12 +4,27 @@ import pandas as pd
 from fetchers import Holding, FetcherValidationError
 
 ISHARES_PRODUCT_IDS = {
-    "IWM": "239726",
-    "MTUM": "251614",
-    "EFA": "239623",
-    "EEM": "239637",
-    "IJR": "239774",
-    "IVV": "239725",
+    # Broad market
+    "IWM": "239726",   # Russell 2000
+    "IWB": "239707",   # Russell 1000
+    "IWD": "239708",   # Russell 1000 Value
+    "IWF": "239709",   # Russell 1000 Growth
+    "IWN": "239719",   # Russell 2000 Value
+    "IWO": "239720",   # Russell 2000 Growth
+    "IVV": "239725",   # S&P 500
+    "IJH": "239765",   # S&P MidCap 400
+    "IJR": "239774",   # S&P SmallCap 600
+    # Factor ETFs
+    "MTUM": "251614",  # MSCI USA Momentum Factor
+    "QUAL": "251616",  # MSCI USA Quality Factor
+    "VLUE": "251615",  # MSCI USA Value Factor
+    "SIZE": "251617",  # MSCI USA Size Factor
+    "USMV": "239695",  # MSCI Min Vol USA
+    # International
+    "EFA": "239623",   # MSCI EAFE
+    "EEM": "239637",   # MSCI Emerging Markets
+    "EFV": "239628",   # MSCI EAFE Value
+    "EFG": "239624",   # MSCI EAFE Growth
 }
 
 # Fixed legacy timestamp in the iShares CSV URL path — value does not affect the response

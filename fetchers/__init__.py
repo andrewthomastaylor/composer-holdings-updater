@@ -14,15 +14,32 @@ class Holding:
 
 
 PROVIDER_MAP = {
-    # iShares (BlackRock)
+    # iShares (BlackRock) — broad market
     "IWM": "ishares",
+    "IWB": "ishares",
+    "IWD": "ishares",
+    "IWF": "ishares",
+    "IWN": "ishares",
+    "IWO": "ishares",
+    "IVV": "ishares",
+    "IJH": "ishares",
+    "IJR": "ishares",
+    # iShares — factor
     "MTUM": "ishares",
+    "QUAL": "ishares",
+    "VLUE": "ishares",
+    "SIZE": "ishares",
+    "USMV": "ishares",
+    # iShares — international
     "EFA": "ishares",
     "EEM": "ishares",
-    "IJR": "ishares",
-    "IVV": "ishares",
-    # State Street / SSGA
+    "EFV": "ishares",
+    "EFG": "ishares",
+    # State Street / SSGA — S&P 500 and sectors
     "SPY": "ssga",
+    "SPYG": "ssga",
+    "SPYV": "ssga",
+    "MDY": "ssga",
     "XLC": "ssga",
     "XLF": "ssga",
     "XLK": "ssga",
@@ -36,11 +53,16 @@ PROVIDER_MAP = {
     "XLRE": "ssga",
     # Vanguard
     "VTI": "vanguard",
+    "VOO": "vanguard",
+    "VTV": "vanguard",
+    "VUG": "vanguard",
     "VGK": "vanguard",
     "VWO": "vanguard",
+    "VEA": "vanguard",
     "VO": "vanguard",
     "VB": "vanguard",
-    "VEA": "vanguard",
+    "VBR": "vanguard",
+    "VBK": "vanguard",
 }
 
 
