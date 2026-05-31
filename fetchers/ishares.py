@@ -12,6 +12,7 @@ ISHARES_PRODUCT_IDS = {
     "IVV": "239725",
 }
 
+# Fixed legacy timestamp in the iShares CSV URL path — value does not affect the response
 _ISHARES_TIMESTAMP = "1467271812596"
 
 

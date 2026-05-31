@@ -1,7 +1,10 @@
 import io
+import logging
 import requests
 import pandas as pd
 from fetchers import Holding, FetcherValidationError
+
+logger = logging.getLogger(__name__)
 
 _VANGUARD_URL = "https://advisors.vanguard.com/web/ecs/docs/list-view"
 
@@ -27,7 +30,8 @@ def fetch(etf: str, timeout: int = 30) -> list[Holding]:
             if "Ticker" in candidate.columns:
                 df = candidate
                 break
-        except Exception:
+        except Exception as e:
+            logger.debug(f"Vanguard skiprows={skip} probe failed: {e}")
             continue
 
     if df is None or "Ticker" not in df.columns:

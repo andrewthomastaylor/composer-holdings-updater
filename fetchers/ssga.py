@@ -1,7 +1,10 @@
 import io
+import logging
 import requests
 import pandas as pd
 from fetchers import Holding, FetcherValidationError
+
+logger = logging.getLogger(__name__)
 
 
 def fetch(etf: str, timeout: int = 30) -> list[Holding]:
@@ -24,7 +27,8 @@ def fetch(etf: str, timeout: int = 30) -> list[Holding]:
                 candidate.columns = cols
                 df = candidate
                 break
-        except Exception:
+        except Exception as e:
+            logger.debug(f"SSGA skiprows={skip} probe failed: {e}")
             continue
 
     if df is None:

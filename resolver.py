@@ -3,12 +3,13 @@ from dataclasses import dataclass
 from typing import Optional
 
 import requests
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
 
 from fetchers import Holding
 
 logger = logging.getLogger(__name__)
 
+# Paper and live endpoints return the same asset universe; paper URL avoids any live-trading side effects
 _ALPACA_ASSETS_URL = "https://paper-api.alpaca.markets/v2/assets"
 _FOREIGN_EXCHANGE_HINTS = ("NYSE", "NASDAQ", "BATS", "CBOE", "ARCX", "ARCA", "IEXG")
 
@@ -32,8 +33,17 @@ def _is_us_exchange(exchange_raw: str) -> bool:
     return any(hint in exchange_raw.upper() for hint in _FOREIGN_EXCHANGE_HINTS)
 
 
+def _is_transient_error(exc: BaseException) -> bool:
+    """Return True only for 5xx server errors; don't retry on 4xx client errors."""
+    return (
+        isinstance(exc, requests.HTTPError)
+        and exc.response is not None
+        and exc.response.status_code >= 500
+    )
+
+
 @retry(
-    retry=retry_if_exception_type(requests.HTTPError),
+    retry=retry_if_exception(_is_transient_error),
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=1, min=2, max=10),
     reraise=True,

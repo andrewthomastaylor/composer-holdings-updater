@@ -53,9 +53,11 @@ def get_fetcher(etf: str):
             f"with its provider ('ishares', 'ssga', or 'vanguard')."
         )
     if provider == "ishares":
-        from fetchers.ishares import fetch
+        from fetchers.ishares import fetch as _fetch
     elif provider == "ssga":
-        from fetchers.ssga import fetch
+        from fetchers.ssga import fetch as _fetch
     elif provider == "vanguard":
-        from fetchers.vanguard import fetch
-    return fetch
+        from fetchers.vanguard import fetch as _fetch
+    else:
+        raise ValueError(f"No fetcher implementation for provider '{provider}'")
+    return _fetch
