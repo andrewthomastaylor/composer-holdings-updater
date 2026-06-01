@@ -1,0 +1,21 @@
+{
+  "symphonies": [
+    {
+      "id": "YOUR_SYMPHONY_ID",
+      "blocks": [
+        {
+          "block_id": "UUID_OF_GROUP_NODE_IN_SYMPHONY_JSON",
+          "group_name": "SP500 TOP 100 + SPY 90D",
+          "source_etf": "SPY",
+          "top_n": 100
+        },
+        {
+          "block_id": "ANOTHER_UUID",
+          "group_name": "Communication Services",
+          "source_etf": "XLC",
+          "top_n": 25
+        }
+      ]
+    }
+  ]
+}
