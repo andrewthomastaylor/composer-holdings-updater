@@ -7,7 +7,7 @@ logger = logging.getLogger(__name__)
 
 _cache: dict[str, str] = {}
 
-_SUPPORTED = {"ishares", "ssga", "vanguard"}
+_SUPPORTED_DIRECT = {"ishares", "ssga", "vanguard", "ark", "proshares", "globalx"}
 
 _FAMILY_MAP = {
     "ishares": "ishares",
@@ -15,11 +15,19 @@ _FAMILY_MAP = {
     "spdr": "ssga",
     "state street": "ssga",
     "vanguard": "vanguard",
+    "ark investment": "ark",
+    "proshares": "proshares",
+    "profunds": "proshares",
+    "global x": "globalx",
 }
 
 
 def detect_provider(etf: str) -> str:
-    """Detect ETF provider from yfinance fund family metadata. Results are cached."""
+    """
+    Detect ETF provider from yfinance fund family metadata.
+    Falls back to SEC EDGAR for any unrecognised provider.
+    Results are cached in-process.
+    """
     key = etf.upper()
     if key in _cache:
         return _cache[key]
@@ -27,7 +35,9 @@ def detect_provider(etf: str) -> str:
     try:
         info = yf.Ticker(etf).get_info()
     except Exception as e:
-        raise FetcherValidationError(f"Could not look up '{etf}' via yfinance: {e}")
+        logger.warning(f"yfinance lookup failed for '{etf}': {e} — using EDGAR fallback")
+        _cache[key] = "edgar"
+        return "edgar"
 
     fund_family = (info.get("fundFamily") or "").lower()
 
@@ -37,7 +47,10 @@ def detect_provider(etf: str) -> str:
             logger.info(f"Detected '{etf}' → {provider} (fundFamily: {info.get('fundFamily')})")
             return provider
 
-    raise FetcherValidationError(
-        f"ETF '{etf}' has fund family '{info.get('fundFamily', 'unknown')}' "
-        f"which is not yet supported. Supported providers: iShares, SSGA/SPDR, Vanguard."
+    # Unknown provider — use EDGAR universal fallback
+    logger.warning(
+        f"Provider '{info.get('fundFamily', 'unknown')}' for '{etf}' not directly supported — "
+        f"using SEC EDGAR fallback (60-day lag)"
     )
+    _cache[key] = "edgar"
+    return "edgar"

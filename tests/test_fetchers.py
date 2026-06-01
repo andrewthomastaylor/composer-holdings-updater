@@ -46,18 +46,36 @@ def test_get_fetcher_uses_cache():
         assert fetch is expected
 
 
-def test_get_fetcher_unknown_provider_raises():
+def test_get_fetcher_ark():
     with patch("fetchers.detect._cache", {}), \
          patch("yfinance.Ticker", return_value=_mock_yf("ARK Investment Management")):
-        with pytest.raises(FetcherValidationError, match="not yet supported"):
-            get_fetcher("ARKK")
+        fetch = get_fetcher("ARKK")
+        from fetchers.ark import fetch as expected
+        assert fetch is expected
 
 
-def test_get_fetcher_no_fund_family_raises():
+def test_get_fetcher_proshares():
+    with patch("fetchers.detect._cache", {}), \
+         patch("yfinance.Ticker", return_value=_mock_yf("ProShares")):
+        fetch = get_fetcher("UPRO")
+        from fetchers.proshares import fetch as expected
+        assert fetch is expected
+
+
+def test_get_fetcher_globalx():
+    with patch("fetchers.detect._cache", {}), \
+         patch("yfinance.Ticker", return_value=_mock_yf("Global X")):
+        fetch = get_fetcher("CLOU")
+        from fetchers.globalx import fetch as expected
+        assert fetch is expected
+
+
+def test_get_fetcher_unknown_falls_back_to_edgar():
     with patch("fetchers.detect._cache", {}), \
          patch("yfinance.Ticker", return_value=_mock_yf(None)):
-        with pytest.raises(FetcherValidationError):
-            get_fetcher("UNKNOWN")
+        fetch = get_fetcher("UNKNOWN")
+        from fetchers.edgar import fetch as expected
+        assert fetch is expected
 
 
 def test_fetcher_validation_error_is_exception():

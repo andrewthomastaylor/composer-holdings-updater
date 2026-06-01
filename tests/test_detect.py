@@ -42,15 +42,31 @@ def test_cache_avoids_second_yfinance_call():
         mock_yf.assert_not_called()
 
 
-def test_unsupported_provider_raises():
+def test_detects_ark():
     with patch("fetchers.detect._cache", {}), \
          patch("yfinance.Ticker", return_value=_mock_ticker("ARK Investment Management")):
-        with pytest.raises(FetcherValidationError, match="not yet supported"):
-            detect_provider("ARKK")
+        assert detect_provider("ARKK") == "ark"
 
 
-def test_unknown_fund_family_raises():
+def test_detects_proshares():
+    with patch("fetchers.detect._cache", {}), \
+         patch("yfinance.Ticker", return_value=_mock_ticker("ProShares")):
+        assert detect_provider("UPRO") == "proshares"
+
+
+def test_detects_globalx():
+    with patch("fetchers.detect._cache", {}), \
+         patch("yfinance.Ticker", return_value=_mock_ticker("Global X")):
+        assert detect_provider("CLOU") == "globalx"
+
+
+def test_unknown_fund_family_falls_back_to_edgar():
     with patch("fetchers.detect._cache", {}), \
          patch("yfinance.Ticker", return_value=_mock_ticker("Some Unknown Issuer")):
-        with pytest.raises(FetcherValidationError):
-            detect_provider("FAKE")
+        assert detect_provider("FAKE") == "edgar"
+
+
+def test_yfinance_error_falls_back_to_edgar():
+    with patch("fetchers.detect._cache", {}), \
+         patch("yfinance.Ticker", side_effect=Exception("network error")):
+        assert detect_provider("ANYTHING") == "edgar"

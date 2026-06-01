@@ -27,6 +27,14 @@ def get_fetcher(etf: str):
         from fetchers.ssga import fetch as _fetch
     elif provider == "vanguard":
         from fetchers.vanguard import fetch as _fetch
+    elif provider == "ark":
+        from fetchers.ark import fetch as _fetch
+    elif provider == "proshares":
+        from fetchers.proshares import fetch as _fetch
+    elif provider == "globalx":
+        from fetchers.globalx import fetch as _fetch
+    elif provider == "edgar":
+        from fetchers.edgar import fetch as _fetch
     else:
         raise FetcherValidationError(f"No fetcher implementation for provider '{provider}'")
     return _fetch
