@@ -12,8 +12,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from composer_api import ComposerAuthError, ComposerAPIError, get_symphony, put_symphony
+from etf_list import ETFList, ETFListError
 from fetchers import FetcherValidationError, get_fetcher
-from resolver import AlpacaAuthError, Resolver
+from liquidity import Liquidity, LiquidityError
+from resolver import AlpacaAuthError, ResolvedTicker, Resolver
 from symphony import SymphonyWalkerError, block_tickers, rebuild_block, BlockDiff
 
 load_dotenv()
@@ -74,13 +76,39 @@ def _load_env() -> tuple[str, str, str, str]:
     return values[0], values[1], values[2], values[3]
 
 
-def _print_diff(diff: BlockDiff) -> None:
+def _print_diff(diff: BlockDiff, etfs: ETFList) -> None:
     print(f"  Block: {diff.group_name}")
     if diff.added:
         print(f"    + Added ({len(diff.added)}):   {', '.join(diff.added)}")
     if diff.removed:
         print(f"    - Removed ({len(diff.removed)}): {', '.join(diff.removed)}")
     print(f"    = Unchanged: {diff.unchanged}")
+    if diff.left_alone:
+        single = [t for t in diff.left_alone if etfs.is_single_stock_etf(t)]
+        other = [t for t in diff.left_alone if t not in single]
+        if other:
+            print(f"    * ETFs left alone ({len(other)}): {', '.join(other)}")
+        if single:
+            print(f"    * Single-stock ETFs left alone ({len(single)}): {', '.join(single)}")
+
+
+def _one_per_company(
+    ranked: list[ResolvedTicker], etfs: ETFList, liquidity: Liquidity
+) -> list[ResolvedTicker]:
+    """
+    Keep one share class per company (GOOGL or GOOG, not both): the most actively
+    traded one. The next company down then takes the free place.
+    """
+    companies: dict[str, list[ResolvedTicker]] = {}
+    for r in ranked:
+        companies.setdefault(etfs.company(r.ticker), []).append(r)
+
+    shared = [r.ticker for group in companies.values() if len(group) > 1 for r in group]
+    volume = liquidity.dollar_volume(shared) if shared else {}
+    return [
+        group[0] if len(group) == 1 else max(group, key=lambda r: volume[r.ticker])
+        for group in companies.values()
+    ]
 
 
 def _verify_saved(
@@ -111,6 +139,8 @@ def run(
     """Orchestrate all symphonies. Returns 0 on full success, 1 if any symphony failed."""
     composer_key_id, composer_key_secret, alpaca_key, alpaca_secret = _load_env()
     resolver = Resolver(alpaca_key, alpaca_secret)
+    etfs = ETFList()
+    liquidity = Liquidity(alpaca_key, alpaca_secret)
     # Time included so a second run on the same day cannot overwrite the first backup
     stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
 
@@ -186,9 +216,22 @@ def run(
 
             all_skip_lines.extend(skip_lines)
 
+            # Only individual stocks are added; a fund's own ETF holdings are not
+            try:
+                resolved = [r for r in resolved if not etfs.is_etf(r.ticker)]
+            except ETFListError as e:
+                logger.error(f"Block '{group_name}': cannot tell ETFs from stocks — {e}")
+                symphony_failed = True
+                break
+
             # Sort by original weight, take top_n
             resolved.sort(key=lambda r: r.weight, reverse=True)
-            resolved = resolved[:top_n]
+            try:
+                resolved = _one_per_company(resolved, etfs, liquidity)[:top_n]
+            except LiquidityError as e:
+                logger.error(f"Block '{group_name}': cannot choose between share classes — {e}")
+                symphony_failed = True
+                break
 
             if not resolved:
                 logger.error(f"Block '{group_name}': 0 tradeable tickers — aborting symphony")
@@ -202,7 +245,7 @@ def run(
 
             # Rebuild block
             try:
-                diff = rebuild_block(updated_json, block_id, group_name, resolved)
+                diff = rebuild_block(updated_json, block_id, group_name, resolved, etfs.is_etf)
                 diffs.append(diff)
             except SymphonyWalkerError as e:
                 logger.error(f"Block '{group_name}': walker error — {e}")
@@ -216,7 +259,7 @@ def run(
 
         # Print diffs
         for diff in diffs:
-            _print_diff(diff)
+            _print_diff(diff, etfs)
 
         total_changes = sum(len(d.added) + len(d.removed) for d in diffs)
         if total_changes == 0:

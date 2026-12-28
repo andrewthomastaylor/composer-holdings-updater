@@ -102,6 +102,7 @@ Symphony: Zt5lcECFHBUojJsmtQ3T
     + Added (3):   APP, CRWD, CEG
     - Removed (3): INTC, BF/B, VFC
     = Unchanged: 97
+    * ETFs left alone (1): SPY
   Wrote output/Zt5lcECFHBUojJsmtQ3T-2026-05-31-093000-updated.json
   PUT to Composer API: OK
   Verified saved tickers
@@ -122,6 +123,8 @@ Each run saves to `output/` (gitignored):
 - **Dry run mode**: `--dry-run` writes JSON output but never calls the Composer PUT endpoint
 - **Edit check**: just before the PUT the symphony is read again; if it was edited during the run, nothing is written
 - **Save check**: after the PUT the symphony is read back, and the run fails if the tickers do not match
+- **ETFs are never touched**: only individual stocks are added or removed. ETFs, ETNs and closed-end funds already in a block (such as SPY) stay and do not count toward `top_n`. Single-stock ETFs (such as CONL) stay too and are listed separately. Tickers missing from Nasdaq's symbol list are also left in place, with a warning. If the list cannot be downloaded, nothing is written
+- **One share class per company**: a block gets GOOGL or GOOG, not both. The more actively traded one is used (average daily dollar volume over the last month), and the next largest company takes the free place
 - **Nested logic is protected**: a filter holding anything other than plain stocks is refused, not overwritten
 - **No changes = no PUT**: if constituents are unchanged, the API call is skipped entirely
 

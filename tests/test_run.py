@@ -48,14 +48,18 @@ def composer(monkeypatch, tmp_path):
     monkeypatch.setattr(update_symphony.time, "sleep", lambda _: None)
     monkeypatch.setattr(update_symphony, "get_fetcher", lambda _: lambda _: [
         Holding("ZZZZ", "Not Listed", 9.0, ""),
+        Holding("CASHX", "Cash ETF", 8.0, ""),
         Holding("AAPL", "Apple Inc", 1.0, "NASDAQ"),
         Holding("BRK B", "Berkshire Hathaway", 5.0, "NYSE"),
         Holding("NVDA", "NVIDIA Corp", 7.0, "NASDAQ"),
     ])
     assets = {s: {"symbol": s, "name": n, "exchange": e} for s, n, e in [
         ("AAPL", "Apple Inc", "NASDAQ"), ("NVDA", "NVIDIA Corp", "NASDAQ"),
-        ("BRK.B", "Berkshire Hathaway", "NYSE"),
+        ("BRK.B", "Berkshire Hathaway", "NYSE"), ("CASHX", "Cash ETF", "ARCA"),
     ]}
+    monkeypatch.setattr("etf_list.ETFList._load", lambda _: {
+        "AAPL": False, "MSFT": False, "NVDA": False, "BRK.B": False, "CASHX": True,
+    })
     monkeypatch.setattr("resolver._bulk_fetch", lambda *_: assets)
     return fake
 
@@ -73,6 +77,23 @@ def test_updates_to_the_largest_holdings_then_does_nothing(composer, tmp_path):
     assert "→ skipped" in next(tmp_path.glob("skipped-*.log")).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("busier, expected", [("GOOGL", ["GOOGL", "KO"]), ("GOOG", ["GOOG", "KO"])])
+def test_keeps_the_most_actively_traded_share_class(busier, expected):
+    from types import SimpleNamespace
+    from etf_list import ETFList
+    from resolver import ResolvedTicker
+    etfs = ETFList()
+    etfs._is_etf = {"GOOGL": False, "GOOG": False, "KO": False}
+    etfs._names = {
+        "GOOGL": "Alphabet Inc. - Class A Common Stock",
+        "GOOG": "Alphabet Inc. - Class C Capital Stock",
+        "KO": "Coca-Cola Company (The) Common Stock",
+    }
+    liquidity = SimpleNamespace(dollar_volume=lambda ts: {t: 9 if t == busier else 1 for t in ts})
+    ranked = [ResolvedTicker(t, t, "NASDAQ", "SPY", False) for t in ("GOOGL", "GOOG", "KO")]
+    assert [r.ticker for r in update_symphony._one_per_company(ranked, etfs, liquidity)] == expected
+
+
 def test_backup_holds_the_original(composer, tmp_path):
     _run()
     assert json.loads(next(tmp_path.glob("*-original.json")).read_text(encoding="utf-8")) == FIXTURE
@@ -88,6 +109,14 @@ def test_edit_during_run_blocks_the_write(composer):
     assert _run() == 1
     assert composer.puts == 0
     assert composer.tree["description"] == "edited by hand"
+
+
+def test_no_write_when_etf_list_is_unavailable(composer, monkeypatch):
+    def fail(_):
+        raise update_symphony.ETFListError("down")
+    monkeypatch.setattr("etf_list.ETFList._load", fail)
+    assert _run() == 1
+    assert composer.puts == 0
 
 
 def test_reports_failure_when_save_did_not_take(composer):

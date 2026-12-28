@@ -1,5 +1,6 @@
 import uuid
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from resolver import ResolvedTicker
@@ -18,6 +19,7 @@ class BlockDiff:
     added: list[str] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
     unchanged: int = 0
+    left_alone: list[str] = field(default_factory=list)  # ETFs and unidentified tickers
 
 
 def _collect_groups(node: dict, block_id: str, results: list) -> None:
@@ -103,8 +105,11 @@ def rebuild_block(
     block_id: str,
     group_name: str,
     tickers: list[ResolvedTicker],
+    is_etf: Callable[[str], bool | None],
 ) -> BlockDiff:
     """
+    Updates only the individual stocks in a block. ETFs already there always stay, and so
+    does anything is_etf cannot identify (None), since it may be a delisted ETF.
     Mutates symphony_json in-place. Finds the group node by block_id,
     finds its descendant filter node, replaces filter.children.
     Returns BlockDiff. Raises SymphonyWalkerError on any structural mismatch.
@@ -122,6 +127,20 @@ def rebuild_block(
 
     existing = {_composer_ticker(c["ticker"]): c for c in children}
     wanted = {_composer_ticker(t.ticker): t for t in tickers}
+
+    etf_status = {symbol: is_etf(symbol) for symbol in existing}
+    left_alone = [symbol for symbol, etf in etf_status.items() if etf is not False]
+    if len(left_alone) == len(existing):
+        raise SymphonyWalkerError(
+            f"Filter under group '{group_name}' has no individual stocks to update"
+        )
+    unknown = [s for s in left_alone if etf_status[s] is None and s not in wanted]
+    if unknown:
+        logger.warning(
+            f"Block '{group_name}': left in place because they are not in the US symbol list "
+            f"(possibly delisted): {', '.join(unknown)}"
+        )
+    wanted = {symbol: None for symbol in left_alone} | wanted
 
     # Keep existing nodes exactly as they are; only create nodes for new tickers
     filter_node["children"] = [
@@ -142,5 +161,6 @@ def rebuild_block(
         group_name=group_name,
         added=sorted(wanted.keys() - existing.keys()),
         removed=sorted(existing.keys() - wanted.keys()),
-        unchanged=len(wanted.keys() & existing.keys()),
+        unchanged=len(wanted.keys() & existing.keys()) - len(left_alone),
+        left_alone=sorted(left_alone),
     )
