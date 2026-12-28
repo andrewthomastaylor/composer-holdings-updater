@@ -56,3 +56,12 @@ def test_block_filter_not_in_symphony_raises():
     from update_symphony import validate_config
     with pytest.raises(ValueError, match="not found"):
         validate_config(_make_config(), symphony_filter="Symphony1", block_filter="bad-uuid")
+
+
+@pytest.mark.parametrize("top_n", [0, -5, "100", 2.5, True])
+def test_bad_top_n_raises(top_n):
+    from update_symphony import validate_config
+    config = _make_config()
+    config["symphonies"][0]["blocks"][0]["top_n"] = top_n
+    with pytest.raises(ValueError, match="top_n"):
+        validate_config(config)

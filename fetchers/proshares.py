@@ -12,7 +12,11 @@ def fetch(etf: str, timeout: int = 30) -> list[Holding]:
     response.raise_for_status()
 
     try:
-        df = pd.read_csv(io.StringIO(response.text))
+        # Title and as-of date come before the header row. Data rows end with an extra
+        # comma, so index_col=False is needed to stop pandas shifting every column.
+        lines = response.text.splitlines()
+        start = next((i for i, l in enumerate(lines[:20]) if "Fund Ticker" in l), 0)
+        df = pd.read_csv(io.StringIO("\n".join(lines[start:])), index_col=False)
     except Exception as e:
         raise FetcherValidationError(f"ProShares bulk CSV: parse error — {e}")
 
@@ -24,7 +28,7 @@ def fetch(etf: str, timeout: int = 30) -> list[Holding]:
     name_col = next((c for c in df.columns if "description" in c.lower() or "security description" in c.lower()), None)
     value_col = next((c for c in df.columns if "market value" in c.lower()), None)
 
-    if not fund_col or not ticker_col:
+    if not fund_col or not ticker_col or not value_col:
         raise FetcherValidationError(
             f"ProShares bulk CSV: unexpected columns. Found: {list(df.columns)}"
         )
@@ -37,27 +41,24 @@ def fetch(etf: str, timeout: int = 30) -> list[Holding]:
             f"It may not be a ProShares ETF."
         )
 
-    # Compute weights from market values if no weight column
-    total = fund_rows[value_col].apply(
-        lambda x: float(str(x).replace(",", "")) if pd.notna(x) else 0
-    ).sum() if value_col else 0
+    # The file has no weight column, so derive weights from market values
+    values = pd.to_numeric(
+        fund_rows[value_col].astype(str).str.replace(",", ""), errors="coerce"
+    ).fillna(0)
+    total = values.sum()
 
     holdings = []
-    for _, row in fund_rows.iterrows():
+    for (_, row), value in zip(fund_rows.iterrows(), values):
         t = str(row[ticker_col]).strip()
-        if not t or t.lower() in ("nan", ""):
+        if not t or t.lower() == "nan" or value <= 0:
             continue
-        if value_col and total > 0:
-            try:
-                val = float(str(row[value_col]).replace(",", ""))
-                weight = (val / total) * 100
-            except (ValueError, TypeError):
-                weight = 0.0
-        else:
-            weight = 0.0
+        name = str(row[name_col]).strip() if name_col else ""
+        if "MNY MKT" in name.upper() or "MONEY MARKET" in name.upper():
+            continue  # cash held in ProShares' own money market ETF
+        weight = float(value / total * 100)
         holdings.append(Holding(
             ticker=t,
-            name=str(row[name_col]).strip() if name_col else "",
+            name=name,
             weight=weight,
             exchange_raw="",
         ))

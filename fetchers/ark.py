@@ -54,7 +54,7 @@ def fetch(etf: str, timeout: int = 30) -> list[Holding]:
             weight = float(str(row[weight_col]).replace(",", "").replace("%", "").strip())
         except (ValueError, TypeError):
             continue
-        if weight <= 0:
+        if not weight > 0:
             continue
         holdings.append(Holding(
             ticker=str(row[ticker_col]).strip(),

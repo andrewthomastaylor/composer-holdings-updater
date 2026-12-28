@@ -1,79 +1,64 @@
-import io
 import logging
 import requests
-import pandas as pd
 from fetchers import Holding, FetcherValidationError
 
 logger = logging.getLogger(__name__)
 
-_VANGUARD_URL = "https://advisors.vanguard.com/web/ecs/docs/list-view"
+_URL = "https://investor.vanguard.com/vmf/api/{etf}/portfolio-holding/stock"
+_PAGE_SIZE = 500
+_MAX_PAGES = 40
 
 
 def fetch(etf: str, timeout: int = 30) -> list[Holding]:
-    """Fetch holdings for a Vanguard ETF via their CSV holdings endpoint."""
-    params = {"docId": "holdings", "ticker": etf.upper(), "reportDate": ""}
-    headers = {"User-Agent": "Mozilla/5.0"}
+    """Fetch stock holdings for a Vanguard ETF. Vanguard publishes these monthly."""
+    etf = etf.upper()
+    rows: list[dict] = []
+    total = None
 
-    response = requests.get(
-        _VANGUARD_URL,
-        params=params,
-        headers=headers,
-        timeout=timeout,
-        allow_redirects=True,
-    )
-    response.raise_for_status()
-
-    df = None
-    for skip in range(0, 5):
+    for page in range(_MAX_PAGES):
+        response = requests.get(
+            _URL.format(etf=etf),
+            params={"start": page * _PAGE_SIZE + 1, "count": _PAGE_SIZE},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=timeout,
+        )
+        response.raise_for_status()
         try:
-            candidate = pd.read_csv(io.StringIO(response.text), skiprows=skip)
-            if "Ticker" in candidate.columns:
-                df = candidate
-                break
-        except Exception as e:
-            logger.debug(f"Vanguard skiprows={skip} probe failed: {e}")
-            continue
+            body = response.json()
+            total = int(body["size"])
+            batch = body["fund"]["entity"]
+        except (ValueError, KeyError, TypeError) as e:
+            raise FetcherValidationError(
+                f"Vanguard holdings for {etf}: unexpected response format — {e!r}"
+            )
+        rows.extend(batch)
+        if not batch or len(rows) >= total:
+            break
 
-    if df is None or "Ticker" not in df.columns:
+    # A partial list would look like a wave of removals, so refuse it
+    if total is None or len(rows) < total:
         raise FetcherValidationError(
-            f"Vanguard CSV for {etf.upper()}: 'Ticker' column not found. "
-            f"The URL or format may have changed — verify manually."
+            f"Vanguard holdings for {etf}: incomplete ({len(rows)} of {total} rows)"
         )
-
-    weight_col = next(
-        (c for c in df.columns if "%" in c or "weight" in c.lower() or "net assets" in c.lower()),
-        None,
-    )
-    if weight_col is None:
-        raise FetcherValidationError(
-            f"Vanguard CSV for {etf.upper()}: no weight column found. Columns: {list(df.columns)}"
-        )
-
-    name_col = next(
-        (c for c in df.columns if "description" in c.lower() or "name" in c.lower()),
-        None,
-    )
-
-    df = df.dropna(subset=["Ticker"])
-    df = df[df["Ticker"].astype(str).str.strip().ne("")]
 
     holdings = []
-    for _, row in df.iterrows():
+    for row in rows:
+        ticker = (row.get("ticker") or "").strip()
         try:
-            weight = float(str(row[weight_col]).replace(",", "").replace("%", "").strip())
+            weight = float(row.get("percentWeight"))
         except (ValueError, TypeError):
             continue
-        if weight <= 0:
+        if not ticker or not weight > 0:
             continue
-        name = str(row[name_col]).strip() if name_col else ""
+        isin = (row.get("isin") or "").strip()
         holdings.append(Holding(
-            ticker=str(row["Ticker"]).strip(),
-            name=name,
+            ticker=ticker,
+            name=(row.get("longName") or row.get("shortName") or "").strip(),
             weight=weight,
-            exchange_raw="",
+            exchange_raw=f"foreign ISIN {isin[:2]}" if isin and not isin.startswith("US") else "",
         ))
 
     if not holdings:
-        raise FetcherValidationError(f"Vanguard {etf.upper()}: 0 valid holdings after filtering")
+        raise FetcherValidationError(f"Vanguard {etf}: 0 valid holdings after filtering")
 
     return holdings

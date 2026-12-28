@@ -1,6 +1,6 @@
 # Composer Symphony Updater
 
-Keeps your [Composer](https://www.composer.trade) symphony constituent lists current by fetching daily ETF holdings from provider sources and updating the relevant filter blocks via the Composer API.
+Keeps your [Composer](https://www.composer.trade) symphony constituent lists current by fetching current ETF holdings from provider sources and updating the relevant filter blocks via the Composer API.
 
 ## What It Does
 
@@ -9,8 +9,8 @@ Composer symphonies contain `filter` blocks with hardcoded stock lists. As ETF i
 1. Reads your `config.json` to find which symphony blocks to update
 2. Fetches current holdings for each source ETF (iShares, SSGA, Vanguard, ARK, ProShares, Global X, or any ETF via SEC EDGAR fallback)
 3. Validates each ticker against Alpaca's tradeable US equity list
-4. Rebuilds the filter block with current constituents, preserving existing UUIDs
-5. Saves the updated JSON locally and PUTs it back to Composer
+4. Rebuilds the filter block with current constituents, leaving existing entries untouched
+5. Saves the updated JSON locally, PUTs it back to Composer, then re-reads it to confirm the change saved
 
 ## Supported ETF Providers
 
@@ -18,11 +18,11 @@ Composer symphonies contain `filter` blocks with hardcoded stock lists. As ETF i
 |---|---|---|
 | iShares (BlackRock) | 350+ ETFs, auto-discovered | Daily |
 | SSGA / SPDR | 100+ ETFs | Daily |
-| Vanguard | 80+ ETFs | Daily |
+| Vanguard | 80+ ETFs | Monthly |
 | ARK Invest | ARKK, ARKW, ARKG, ARKF, ARKQ, ARKX | Daily |
 | ProShares | All ProShares ETFs | Daily |
 | Global X | All Global X ETFs | Daily |
-| **Any other ETF** | Universal via SEC EDGAR fallback | ~60 day lag |
+| **Any other ETF** | Stock ETFs, via SEC EDGAR fallback | ~60 day lag or more |
 
 Provider detection is automatic — just use any ETF ticker in your config.
 
@@ -102,23 +102,27 @@ Symphony: Zt5lcECFHBUojJsmtQ3T
     + Added (3):   APP, CRWD, CEG
     - Removed (3): INTC, BF/B, VFC
     = Unchanged: 97
-  Wrote output/Zt5lcECFHBUojJsmtQ3T-2026-05-31-updated.json
+  Wrote output/Zt5lcECFHBUojJsmtQ3T-2026-05-31-093000-updated.json
   PUT to Composer API: OK
+  Verified saved tickers
 ```
 
 ## Output Files
 
 Each run saves to `output/` (gitignored):
 
-- `<symphony-id>-<date>-original.json` — snapshot before any changes
-- `<symphony-id>-<date>-updated.json` — updated symphony (inspect before going live)
-- `skipped-<date>.log` — tickers skipped (not US-tradeable) with reasons
+- `<symphony-id>-<date>-<time>-original.json` — snapshot before any changes
+- `<symphony-id>-<date>-<time>-updated.json` — updated symphony (inspect before going live)
+- `skipped-<date>-<time>.log` — tickers skipped (not US-tradeable, or the US ticker belongs to a different company) with reasons
 
 ## Safety
 
 - **All-or-nothing per symphony**: if any block fails, the entire symphony is skipped — no partial updates reach Composer
 - **Original backup always saved** before any mutation
 - **Dry run mode**: `--dry-run` writes JSON output but never calls the Composer PUT endpoint
+- **Edit check**: just before the PUT the symphony is read again; if it was edited during the run, nothing is written
+- **Save check**: after the PUT the symphony is read back, and the run fails if the tickers do not match
+- **Nested logic is protected**: a filter holding anything other than plain stocks is refused, not overwritten
 - **No changes = no PUT**: if constituents are unchanged, the API call is skipped entirely
 
 ## Running Tests
@@ -131,4 +135,9 @@ pytest -v
 
 No configuration needed for iShares, SSGA, Vanguard, ARK, ProShares, or Global X — provider detection is automatic. Just use the ticker in your config.
 
-For ETFs from other providers, the tool automatically falls back to SEC EDGAR (N-PORT filings) with a ~60-day data lag.
+For stock ETFs from other providers, the tool automatically falls back to SEC EDGAR (N-PORT filings) with a lag of ~60 days or more. The same fallback is used if the provider lookup fails; the run logs a warning with the holdings date.
+
+## Known Limits
+
+- The update sends only the symphony's logic tree. Composer's docs do not say what happens to the name, color, hashtag, tags or sharing when they are left out, so check those after your first live update.
+- Composer has no locking, so an edit made in the moment between the edit check and the PUT can still be overwritten. The backup lets you restore the version read at the start of the run.

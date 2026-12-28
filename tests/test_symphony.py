@@ -80,3 +80,35 @@ def test_asset_nodes_have_required_fields():
         assert "ticker" in child
         assert "exchange" in child
         assert "name" in child
+
+
+def _filter(tree):
+    return tree["children"][0]["children"][0]["children"][0]["children"][0]
+
+
+def test_existing_nodes_are_kept_unchanged():
+    tree = copy.deepcopy(FIXTURE)
+    _filter(tree)["children"][0]["has_marketcap"] = True
+    before = copy.deepcopy(_filter(tree)["children"][0])
+    rebuild_block(tree, "test-group-abc123", "TEST BLOCK", TICKERS)
+    assert before in _filter(tree)["children"]
+
+
+def test_new_nodes_use_composer_ticker_and_exchange_format():
+    tree = copy.deepcopy(FIXTURE)
+    berkshire = ResolvedTicker("BRK.B", "Berkshire Hathaway", "NYSE", "SPY", False)
+    rebuild_block(tree, "test-group-abc123", "TEST BLOCK", [berkshire])
+    node = _filter(tree)["children"][0]
+    assert (node["ticker"], node["exchange"]) == ("BRK/B", "XNYS")
+    # A second run must recognise it, not report BRK/B removed and BRK.B added
+    diff = rebuild_block(tree, "test-group-abc123", "TEST BLOCK", [berkshire])
+    assert (diff.added, diff.removed, diff.unchanged) == ([], [], 1)
+
+
+def test_refuses_to_overwrite_nested_logic():
+    tree = copy.deepcopy(FIXTURE)
+    _filter(tree)["children"].append({"id": "g", "step": "group", "children": []})
+    before = copy.deepcopy(tree)
+    with pytest.raises(SymphonyWalkerError, match="non-stock"):
+        rebuild_block(tree, "test-group-abc123", "TEST BLOCK", TICKERS)
+    assert tree == before

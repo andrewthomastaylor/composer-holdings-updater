@@ -5,6 +5,7 @@ import pandas as pd
 from fetchers import Holding, FetcherValidationError
 
 _BASE = "https://assets.globalxetfs.com/funds/holdings"
+_MAX_DAYS_BACK = 10  # spans long holiday weekends
 
 
 def _try_fetch(etf: str, dt: date, timeout: int) -> requests.Response | None:
@@ -19,22 +20,25 @@ def _try_fetch(etf: str, dt: date, timeout: int) -> requests.Response | None:
 
 
 def fetch(etf: str, timeout: int = 30) -> list[Holding]:
-    """Fetch holdings for a Global X ETF. Tries the last 5 calendar days for a valid file."""
+    """Fetch holdings for a Global X ETF, from the newest file in the last _MAX_DAYS_BACK days."""
     today = date.today()
     response = None
-    for days_back in range(5):
+    for days_back in range(_MAX_DAYS_BACK):
         response = _try_fetch(etf, today - timedelta(days=days_back), timeout)
         if response:
             break
 
     if not response:
         raise FetcherValidationError(
-            f"Global X CSV for {etf}: no holdings file found for the last 5 days. "
+            f"Global X CSV for {etf}: no holdings file found in the last {_MAX_DAYS_BACK} days. "
             f"Verify '{etf}' is a Global X ETF."
         )
 
     try:
-        df = pd.read_csv(io.StringIO(response.text))
+        # Fund name and as-of date come before the header row
+        lines = response.text.splitlines()
+        start = next((i for i, l in enumerate(lines[:20]) if "Ticker" in l and "," in l), 0)
+        df = pd.read_csv(io.StringIO("\n".join(lines[start:])))
     except Exception as e:
         raise FetcherValidationError(f"Global X CSV for {etf}: parse error — {e}")
 
@@ -56,7 +60,7 @@ def fetch(etf: str, timeout: int = 30) -> list[Holding]:
             weight = float(str(row[weight_col]).replace(",", "").replace("%", "").strip())
         except (ValueError, TypeError):
             continue
-        if weight <= 0:
+        if not weight > 0:
             continue
         holdings.append(Holding(
             ticker=str(row[ticker_col]).strip(),
