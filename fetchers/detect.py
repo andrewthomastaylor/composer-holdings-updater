@@ -16,6 +16,7 @@ _FAMILY_MAP = {
     "state street": "ssga",
     "vanguard": "vanguard",
     "ark investment": "ark",
+    "ark etf": "ark",
     "proshares": "proshares",
     "profunds": "proshares",
     "global x": "globalx",

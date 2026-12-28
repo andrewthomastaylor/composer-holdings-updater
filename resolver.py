@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -11,7 +12,21 @@ logger = logging.getLogger(__name__)
 
 # Paper and live endpoints return the same asset universe; paper URL avoids any live-trading side effects
 _ALPACA_ASSETS_URL = "https://paper-api.alpaca.markets/v2/assets"
-_FOREIGN_EXCHANGE_HINTS = ("NYSE", "NASDAQ", "BATS", "CBOE", "ARCX", "ARCA", "IEXG")
+_US_EXCHANGE_HINTS = (
+    "NYSE", "NEW YORK STOCK", "NASDAQ", "BATS", "CBOE", "ARCX", "ARCA", "IEXG", "NNQS",
+)
+# European venues whose names contain a US exchange's name, e.g. "Nyse Euronext - Euronext Paris"
+_FOREIGN_EXCHANGE_HINTS = ("EURONEXT", "OMX", "NORDIC")
+_UNKNOWN_EXCHANGES = ("", "-", "NAN")
+
+# Words too common in company names to show that two names are the same company
+_GENERIC_NAME_WORDS = frozenset(
+    "the of and inc corp corporation co company plc nv sa ag se ab asa spa ltd limited lp llc "
+    "class cl common stock ordinary shares share adr ads sponsored unsponsored american "
+    "depositary receipt receipts each representing new par registered reg holding holdings "
+    "group international global technologies technology bank banco financial services "
+    "industries energy pharmaceuticals systems".split()
+)
 
 
 class AlpacaAuthError(Exception):
@@ -25,12 +40,43 @@ class ResolvedTicker:
     exchange: str       # Alpaca canonical exchange string
     source_etf: str
     substituted: bool   # True when foreign-origin holding found via same US ticker
+    weight: float = 0.0
 
 
 def _is_us_exchange(exchange_raw: str) -> bool:
-    if not exchange_raw:
+    exchange = exchange_raw.strip().upper()
+    if exchange in _UNKNOWN_EXCHANGES or exchange.startswith("NO MARKET"):
         return True  # unknown origin — don't flag as foreign
-    return any(hint in exchange_raw.upper() for hint in _FOREIGN_EXCHANGE_HINTS)
+    if any(hint in exchange for hint in _FOREIGN_EXCHANGE_HINTS):
+        return False
+    return any(hint in exchange for hint in _US_EXCHANGE_HINTS)
+
+
+def _name_words(name: str) -> set[str]:
+    words = re.sub(r"[^a-z0-9]+", " ", name.lower().replace("'", "").replace(".", "")).split()
+    return {w for w in words if len(w) > 1 and w not in _GENERIC_NAME_WORDS}
+
+
+def _same_company(a: str, b: str) -> bool:
+    return bool(_name_words(a) & _name_words(b))
+
+
+def _find_asset(cache: dict[str, dict], holding: Holding) -> Optional[dict]:
+    """
+    Look up a holding, allowing for how each provider writes share classes:
+    Alpaca uses BRK.B; providers use "BRK B", BRK/B, BRK-B or BRKB.
+    """
+    ticker = holding.ticker.strip().upper()
+    if ticker in cache:
+        return cache[ticker]
+    dotted = re.sub(r"[ /-]([A-Z])$", r".\1", ticker)
+    if dotted in cache:
+        return cache[dotted]
+    if re.fullmatch(r"[A-Z]{2,4}[AB]", ticker):
+        asset = cache.get(f"{ticker[:-1]}.{ticker[-1]}")
+        if asset and _same_company(holding.name, asset.get("name", "")):
+            return asset
+    return None
 
 
 def _is_transient_error(exc: BaseException) -> bool:
@@ -82,30 +128,41 @@ class Resolver:
         Returns (resolved_list, skip_log_lines).
         """
         cache = self._get_cache()
-        resolved = []
+        resolved: dict[str, ResolvedTicker] = {}
         skip_lines = []
 
         for holding in holdings:
             ticker = holding.ticker.upper()
-            asset = cache.get(ticker)
+            asset = _find_asset(cache, holding)
 
             if asset:
                 foreign_origin = not _is_us_exchange(holding.exchange_raw)
+                if foreign_origin and not _same_company(holding.name, asset.get("name", "")):
+                    # e.g. Roche is ROP in Zurich, but ROP in the US is Roper Technologies
+                    skip_lines.append(
+                        f"{source_etf} | {ticker} | {holding.name} | US ticker belongs to a "
+                        f"different company ({asset.get('name', '')}) → skipped"
+                    )
+                    continue
+                if asset["symbol"] in resolved:  # same security on two lines
+                    resolved[asset["symbol"]].weight += holding.weight
+                    continue
                 if foreign_origin:
                     skip_lines.append(
                         f"{source_etf} | {ticker} | {holding.name} | "
                         f"foreign origin ({holding.exchange_raw}), trades as ADR in US → substituted"
                     )
-                resolved.append(ResolvedTicker(
+                resolved[asset["symbol"]] = ResolvedTicker(
                     ticker=asset["symbol"],
                     name=asset.get("name", holding.name),
                     exchange=asset.get("exchange", ""),
                     source_etf=source_etf,
                     substituted=foreign_origin,
-                ))
+                    weight=holding.weight,
+                )
             else:
                 skip_lines.append(
                     f"{source_etf} | {ticker} | {holding.name} | no US listing → skipped"
                 )
 
-        return resolved, skip_lines
+        return list(resolved.values()), skip_lines

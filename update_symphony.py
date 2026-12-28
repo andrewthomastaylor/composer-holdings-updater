@@ -5,7 +5,8 @@ import json
 import logging
 import os
 import sys
-from datetime import date
+import time
+from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -13,7 +14,7 @@ from dotenv import load_dotenv
 from composer_api import ComposerAuthError, ComposerAPIError, get_symphony, put_symphony
 from fetchers import FetcherValidationError, get_fetcher
 from resolver import AlpacaAuthError, Resolver
-from symphony import SymphonyWalkerError, rebuild_block, BlockDiff
+from symphony import SymphonyWalkerError, block_tickers, rebuild_block, BlockDiff
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(message)s")
@@ -42,6 +43,11 @@ def validate_config(
                     raise ValueError(
                         f"Symphony '{sym['id']}', block {j} missing '{field}'"
                     )
+            top_n = block["top_n"]
+            if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
+                raise ValueError(
+                    f"Symphony '{sym['id']}', block {j}: top_n must be a whole number of 1 or more"
+                )
             all_block_ids.append(block["block_id"])
 
     dupes = {bid for bid in all_block_ids if all_block_ids.count(bid) > 1}
@@ -77,6 +83,25 @@ def _print_diff(diff: BlockDiff) -> None:
     print(f"    = Unchanged: {diff.unchanged}")
 
 
+def _verify_saved(
+    symphony_id: str, expected: dict, blocks: list[dict], key_id: str, key_secret: str
+) -> list[str]:
+    """Re-read the symphony after a PUT. Returns the names of blocks that did not save."""
+    mismatched = []
+    for attempt in range(3):
+        if attempt:
+            time.sleep(2)
+        saved = get_symphony(symphony_id, key_id, key_secret)
+        mismatched = [
+            b["group_name"] for b in blocks
+            if block_tickers(saved, b["block_id"], b["group_name"])
+            != block_tickers(expected, b["block_id"], b["group_name"])
+        ]
+        if not mismatched:
+            break
+    return mismatched
+
+
 def run(
     config: dict,
     dry_run: bool,
@@ -86,7 +111,8 @@ def run(
     """Orchestrate all symphonies. Returns 0 on full success, 1 if any symphony failed."""
     composer_key_id, composer_key_secret, alpaca_key, alpaca_secret = _load_env()
     resolver = Resolver(alpaca_key, alpaca_secret)
-    today = date.today().isoformat()
+    # Time included so a second run on the same day cannot overwrite the first backup
+    stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
 
     OUTPUT_DIR.mkdir(exist_ok=True)
     all_skip_lines: list[str] = []
@@ -112,9 +138,9 @@ def run(
             continue
 
         # Backup original
-        original_path = OUTPUT_DIR / f"{symphony_id}-{today}-original.json"
+        original_path = OUTPUT_DIR / f"{symphony_id}-{stamp}-original.json"
         try:
-            original_path.write_text(json.dumps(symphony_json, indent=2))
+            original_path.write_text(json.dumps(symphony_json, indent=2), encoding="utf-8")
         except OSError as e:
             logger.error(f"Could not write backup for {symphony_id}: {e}")
             had_failure = True
@@ -161,8 +187,7 @@ def run(
             all_skip_lines.extend(skip_lines)
 
             # Sort by original weight, take top_n
-            weight_map = {h.ticker.upper(): h.weight for h in holdings}
-            resolved.sort(key=lambda r: weight_map.get(r.ticker.upper(), 0), reverse=True)
+            resolved.sort(key=lambda r: r.weight, reverse=True)
             resolved = resolved[:top_n]
 
             if not resolved:
@@ -199,9 +224,9 @@ def run(
             continue
 
         # Write updated JSON
-        updated_path = OUTPUT_DIR / f"{symphony_id}-{today}-updated.json"
+        updated_path = OUTPUT_DIR / f"{symphony_id}-{stamp}-updated.json"
         try:
-            updated_path.write_text(json.dumps(updated_json, indent=2))
+            updated_path.write_text(json.dumps(updated_json, indent=2), encoding="utf-8")
             print(f"  Wrote {updated_path}")
         except OSError as e:
             logger.error(f"Could not write updated JSON for {symphony_id}: {e}")
@@ -213,6 +238,16 @@ def run(
             print(f"  [dry-run] Skipping PUT")
         else:
             try:
+                # The PUT replaces the whole tree, so stop if it was edited since we read it
+                latest = get_symphony(symphony_id, composer_key_id, composer_key_secret)
+                if latest != symphony_json:
+                    logger.error(
+                        f"Symphony {symphony_id} was edited in Composer during this run — "
+                        f"no PUT performed. Run again to pick up the edit."
+                    )
+                    had_failure = True
+                    continue
+
                 put_symphony(symphony_id, updated_json, composer_key_id, composer_key_secret)
                 print(f"  PUT to Composer API: OK")
             except ComposerAuthError as e:
@@ -221,12 +256,33 @@ def run(
             except (ComposerAPIError, Exception) as e:
                 logger.error(f"PUT failed for {symphony_id}: {e}")
                 had_failure = True
+                continue
+
+            try:
+                mismatched = _verify_saved(
+                    symphony_id, updated_json, blocks, composer_key_id, composer_key_secret
+                )
+            except Exception as e:
+                logger.error(
+                    f"Symphony {symphony_id} was sent but could not be checked: {e}. "
+                    f"Check it in Composer. Backup: {original_path}"
+                )
+                had_failure = True
+                continue
+            if mismatched:
+                logger.error(
+                    f"Symphony {symphony_id}: saved tickers do not match for "
+                    f"{', '.join(mismatched)}. Check it in Composer. Backup: {original_path}"
+                )
+                had_failure = True
+            else:
+                print(f"  Verified saved tickers")
 
     # Write skip log
     if all_skip_lines:
-        skip_path = OUTPUT_DIR / f"skipped-{today}.log"
+        skip_path = OUTPUT_DIR / f"skipped-{stamp}.log"
         try:
-            skip_path.write_text("\n".join(all_skip_lines) + "\n")
+            skip_path.write_text("\n".join(all_skip_lines) + "\n", encoding="utf-8")
             print(f"\nSkip log: {skip_path} ({len(all_skip_lines)} entries)")
         except OSError as e:
             logger.warning(f"Could not write skip log: {e}")

@@ -1,0 +1,96 @@
+"""End-to-end runs against a fake Composer that stores whatever is PUT to it."""
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+import update_symphony
+from fetchers import Holding
+
+FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "symphony_fragment.json").read_text())
+CONFIG = {"symphonies": [{"id": "S1", "blocks": [
+    {"block_id": "test-group-abc123", "group_name": "TEST BLOCK", "source_etf": "SPY", "top_n": 2}
+]}]}
+
+
+class FakeComposer:
+    def __init__(self):
+        self.tree = copy.deepcopy(FIXTURE)
+        self.puts = 0
+        self.edit_on_read = None   # simulate someone editing before the Nth read
+        self.ignore_puts = False
+        self.reads = 0
+
+    def get(self, *_):
+        self.reads += 1
+        if self.reads == self.edit_on_read:
+            self.tree["description"] = "edited by hand"
+        return copy.deepcopy(self.tree)
+
+    def put(self, _id, tree, *_):
+        self.puts += 1
+        if not self.ignore_puts:
+            self.tree = copy.deepcopy(tree)
+
+    def tickers(self):
+        node = self.tree["children"][0]["children"][0]["children"][0]["children"][0]
+        return [c["ticker"] for c in node["children"]]
+
+
+@pytest.fixture
+def composer(monkeypatch, tmp_path):
+    fake = FakeComposer()
+    monkeypatch.setattr(update_symphony, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(update_symphony, "get_symphony", fake.get)
+    monkeypatch.setattr(update_symphony, "put_symphony", fake.put)
+    monkeypatch.setattr(update_symphony, "_load_env", lambda: ("a", "b", "c", "d"))
+    monkeypatch.setattr(update_symphony.time, "sleep", lambda _: None)
+    monkeypatch.setattr(update_symphony, "get_fetcher", lambda _: lambda _: [
+        Holding("ZZZZ", "Not Listed", 9.0, ""),
+        Holding("AAPL", "Apple Inc", 1.0, "NASDAQ"),
+        Holding("BRK B", "Berkshire Hathaway", 5.0, "NYSE"),
+        Holding("NVDA", "NVIDIA Corp", 7.0, "NASDAQ"),
+    ])
+    assets = {s: {"symbol": s, "name": n, "exchange": e} for s, n, e in [
+        ("AAPL", "Apple Inc", "NASDAQ"), ("NVDA", "NVIDIA Corp", "NASDAQ"),
+        ("BRK.B", "Berkshire Hathaway", "NYSE"),
+    ]}
+    monkeypatch.setattr("resolver._bulk_fetch", lambda *_: assets)
+    return fake
+
+
+def _run(dry_run=False):
+    return update_symphony.run(CONFIG, dry_run, None, None)
+
+
+def test_updates_to_the_largest_holdings_then_does_nothing(composer, tmp_path):
+    assert _run() == 0
+    assert composer.tickers() == ["NVDA", "BRK/B"]
+    assert _run() == 0
+    assert composer.puts == 1
+    # The skip log holds a "→", which crashed on Windows' default encoding
+    assert "→ skipped" in next(tmp_path.glob("skipped-*.log")).read_text(encoding="utf-8")
+
+
+def test_backup_holds_the_original(composer, tmp_path):
+    _run()
+    assert json.loads(next(tmp_path.glob("*-original.json")).read_text(encoding="utf-8")) == FIXTURE
+
+
+def test_dry_run_never_writes(composer):
+    assert _run(dry_run=True) == 0
+    assert composer.puts == 0
+
+
+def test_edit_during_run_blocks_the_write(composer):
+    composer.edit_on_read = 2
+    assert _run() == 1
+    assert composer.puts == 0
+    assert composer.tree["description"] == "edited by hand"
+
+
+def test_reports_failure_when_save_did_not_take(composer):
+    composer.ignore_puts = True
+    assert _run() == 1
+    assert composer.puts == 1

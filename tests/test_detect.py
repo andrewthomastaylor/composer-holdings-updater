@@ -70,3 +70,9 @@ def test_yfinance_error_falls_back_to_edgar():
     with patch("fetchers.detect._cache", {}), \
          patch("yfinance.Ticker", side_effect=Exception("network error")):
         assert detect_provider("ANYTHING") == "edgar"
+
+
+def test_detects_ark_etf_trust():
+    with patch("fetchers.detect._cache", {}), \
+         patch("yfinance.Ticker", return_value=_mock_ticker("ARK ETF Trust")):
+        assert detect_provider("ARKK") == "ark"

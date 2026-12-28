@@ -6,86 +6,53 @@ from fetchers import Holding, FetcherValidationError
 
 logger = logging.getLogger(__name__)
 
-# Fast-path cache — populated at startup and by discovery
-ISHARES_PRODUCT_IDS: dict[str, str] = {
-    # Broad market
-    "IWM": "239726",
-    "IWB": "239707",
-    "IWD": "239708",
-    "IWF": "239709",
-    "IWN": "239719",
-    "IWO": "239720",
-    "IVV": "239725",
-    "IJH": "239765",
-    "IJR": "239774",
-    # Factor
-    "MTUM": "251614",
-    "QUAL": "251616",
-    "VLUE": "251615",
-    "SIZE": "251617",
-    "USMV": "239695",
-    # International
-    "EFA": "239623",
-    "EEM": "239637",
-    "EFV": "239628",
-    "EFG": "239624",
+_BASE = "https://www.ishares.com"
+_HEADERS = {"User-Agent": "Mozilla/5.0"}
+_SCREENER_URL = f"{_BASE}/us/product-screener/product-screener-v3.1.jsn"
+_SCREENER_PARAMS = {
+    "dcrPath": (
+        "/templatedata/config/product-screener-v3/data/en/us-ishares/"
+        "ishares-product-screener-backend-config"
+    ),
+    "siteEntryPassthrough": "true",
 }
 
-# Fixed legacy timestamp in the iShares CSV URL — value does not affect response
-_ISHARES_TIMESTAMP = "1467271812596"
-_SEARCH_URL = "https://www.ishares.com/us/util/qfs"
+# ticker -> product page path, loaded once per run from iShares' own product list.
+# Product IDs are deliberately not hardcoded: a wrong ID silently returns another fund.
+_product_pages: dict[str, str] = {}
 
 
-def _discover_product_id(etf: str, timeout: int = 30) -> str:
-    """Look up iShares product ID for an unknown ETF via their search API."""
-    params = {
-        "format": "json",
-        "productView": "etf",
-        "type": "fund",
-        "name": etf,
-    }
-    headers = {"User-Agent": "Mozilla/5.0"}
-    try:
-        resp = requests.get(_SEARCH_URL, params=params, headers=headers, timeout=timeout)
-        resp.raise_for_status()
-        results = resp.json()
-        # results is a list; find exact ticker match in productPageUrl
-        for item in results:
-            url = item.get("productPageUrl", "")
-            # URL shape: /us/products/{productId}/{ticker}/...
-            parts = url.strip("/").split("/")
-            if len(parts) >= 4 and parts[3].upper() == etf.upper():
-                product_id = parts[2]
-                ISHARES_PRODUCT_IDS[etf.upper()] = product_id
-                logger.info(f"Discovered iShares product ID for {etf}: {product_id}")
-                return product_id
-    except FetcherValidationError:
-        raise
-    except Exception as e:
-        logger.debug(f"iShares product ID discovery failed for {etf}: {e}")
+def _product_page(etf: str, timeout: int) -> str:
+    if not _product_pages:
+        response = requests.get(
+            _SCREENER_URL, params=_SCREENER_PARAMS, headers=_HEADERS, timeout=timeout
+        )
+        response.raise_for_status()
+        try:
+            for product in response.json().values():
+                ticker, page = product.get("localExchangeTicker"), product.get("productPageUrl")
+                if ticker and page:
+                    _product_pages[ticker.upper()] = page
+        except (ValueError, AttributeError) as e:
+            raise FetcherValidationError(f"iShares product list: unexpected format — {e}")
 
-    raise FetcherValidationError(
-        f"Could not find iShares product ID for '{etf}'. "
-        f"It may not be an iShares ETF or the search API is unavailable."
-    )
+    page = _product_pages.get(etf)
+    if page is None:
+        raise FetcherValidationError(
+            f"Could not find iShares product ID for '{etf}'. It may not be an iShares ETF."
+        )
+    return page
 
 
 def fetch(etf: str, timeout: int = 30) -> list[Holding]:
-    """Fetch holdings for any iShares ETF via their CSV download endpoint."""
+    """Fetch holdings for any iShares ETF via the CSV linked from its product page."""
     etf = etf.upper()
-    product_id = ISHARES_PRODUCT_IDS.get(etf) or _discover_product_id(etf, timeout)
+    url = f"{_BASE}{_product_page(etf, timeout)}/latest-holdings.csv"
 
-    url = (
-        f"https://www.ishares.com/us/products/{product_id}/"
-        f"{etf}/{_ISHARES_TIMESTAMP}.ajax"
-    )
-    params = {"tab": "holdings", "fileType": "csv"}
-    headers = {"User-Agent": "Mozilla/5.0"}
-
-    response = requests.get(url, params=params, headers=headers, timeout=timeout)
+    response = requests.get(url, headers=_HEADERS, timeout=timeout)
     response.raise_for_status()
 
-    lines = response.text.splitlines()
+    lines = response.content.decode("utf-8-sig", errors="replace").splitlines()
     header_idx = None
     for i, line in enumerate(lines[:25]):
         if "Ticker" in line and "Name" in line and "Weight" in line:
@@ -97,22 +64,25 @@ def fetch(etf: str, timeout: int = 30) -> list[Holding]:
 
     content = "\n".join(lines[header_idx:])
     try:
-        df = pd.read_csv(io.StringIO(content))
+        # keep_default_na=False: "NA" is a real ticker, not a missing value
+        df = pd.read_csv(io.StringIO(content), keep_default_na=False, dtype=str)
     except Exception as e:
         raise FetcherValidationError(f"iShares CSV for {etf}: parse error — {e}")
 
-    weight_col = next((c for c in df.columns if "Weight" in c), None)
+    # Some funds publish "Weight (%)", others "Notional Weight" and "Market Weight"
+    weight_col = next(
+        (c for c in ("Weight (%)", "Market Weight") if c in df.columns),
+        next((c for c in df.columns if "Weight" in c), None),
+    )
     if weight_col is None or "Ticker" not in df.columns:
         raise FetcherValidationError(
             f"iShares CSV for {etf}: missing Ticker or Weight column. Columns: {list(df.columns)}"
         )
 
-    df = df.dropna(subset=["Ticker"])
-    df = df[df["Ticker"].astype(str).str.strip().ne("")]
-    df = df[df["Ticker"].astype(str).str.strip().ne("-")]
+    df = df[~df["Ticker"].str.strip().isin(["", "-"])]
     if "Asset Class" in df.columns:
-        df = df[~df["Asset Class"].astype(str).str.contains(
-            "Cash|Futures|Forward", case=False, na=False
+        df = df[~df["Asset Class"].str.contains(
+            "Cash|Futures|Forward|FX|Money Market", case=False, na=False
         )]
 
     holdings = []
@@ -121,7 +91,7 @@ def fetch(etf: str, timeout: int = 30) -> list[Holding]:
             weight = float(str(row[weight_col]).replace(",", ""))
         except (ValueError, TypeError):
             continue
-        if weight <= 0:
+        if not weight > 0:
             continue
         holdings.append(Holding(
             ticker=str(row["Ticker"]).strip(),
