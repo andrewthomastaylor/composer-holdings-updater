@@ -7,7 +7,7 @@ logger = logging.getLogger(__name__)
 
 _cache: dict[str, str] = {}
 
-_SUPPORTED_DIRECT = {"ishares", "ssga", "vanguard", "ark", "proshares", "globalx"}
+_SUPPORTED_DIRECT = {"ishares", "ssga", "vanguard", "ark", "proshares", "globalx", "vaneck"}
 
 _FAMILY_MAP = {
     "ishares": "ishares",
@@ -20,7 +20,12 @@ _FAMILY_MAP = {
     "proshares": "proshares",
     "profunds": "proshares",
     "global x": "globalx",
+    "vaneck": "vaneck",
 }
+
+
+# Funds that track an index whose members are published directly
+_INDEX_FUNDS = {"QQQ": "nasdaq100", "QQQM": "nasdaq100"}
 
 
 def detect_provider(etf: str) -> str:
@@ -30,6 +35,8 @@ def detect_provider(etf: str) -> str:
     Results are cached in-process.
     """
     key = etf.upper()
+    if key in _INDEX_FUNDS:
+        return _INDEX_FUNDS[key]
     if key in _cache:
         return _cache[key]
 

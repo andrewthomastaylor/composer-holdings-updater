@@ -75,6 +75,16 @@ class ETFList:
         name = _SHARE_CLASS.split(self._names.get(symbol, ""))[0].strip(" ,-").lower()
         return name or symbol
 
+    def symbols(self) -> list[str]:
+        """Every US-listed ticker."""
+        self.is_etf("")  # makes sure the list is loaded
+        return list(self._names)
+
+    def name(self, ticker: str) -> str:
+        """The security's full name, or an empty string if it is not listed."""
+        self.is_etf(ticker)
+        return self._names.get(ticker.upper().replace("/", "."), "")
+
     def is_single_stock_etf(self, ticker: str) -> bool:
         """True for an ETF built on one company's stock, such as CONL (2x Coinbase)."""
         if not self.is_etf(ticker):

@@ -22,3 +22,10 @@ def test_unknown_volume_is_an_error(response):
     responses.add(responses.GET, _URL, **response)
     with pytest.raises(LiquidityError):
         Liquidity("k", "s").dollar_volume(["GOOGL", "GOOG"])
+
+
+@responses.activate
+def test_too_new():
+    bar = {"v": 1, "c": 1}
+    responses.add(responses.GET, _URL, json={"bars": {"OLD": [bar] * 3, "NEW": [bar]}})
+    assert Liquidity("k", "s").too_new(["OLD", "NEW", "NONE"], 3) == ["NEW", "NONE"]

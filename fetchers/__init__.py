@@ -33,6 +33,10 @@ def get_fetcher(etf: str):
         from fetchers.proshares import fetch as _fetch
     elif provider == "globalx":
         from fetchers.globalx import fetch as _fetch
+    elif provider == "vaneck":
+        from fetchers.vaneck import fetch as _fetch
+    elif provider == "nasdaq100":
+        from fetchers.nasdaq100 import fetch as _fetch
     elif provider == "edgar":
         from fetchers.edgar import fetch as _fetch
     else:

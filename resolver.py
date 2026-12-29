@@ -122,6 +122,10 @@ class Resolver:
             logger.info(f"Loaded {len(self._cache)} tradeable US equities")
         return self._cache
 
+    def tradeable(self) -> set[str]:
+        """Every ticker that can be traded."""
+        return set(self._get_cache())
+
     def resolve(self, holdings: list[Holding], source_etf: str) -> tuple[list[ResolvedTicker], list[str]]:
         """
         Resolve ETF holdings to US-tradeable tickers.

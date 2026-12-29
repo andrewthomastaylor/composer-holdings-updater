@@ -13,16 +13,22 @@ from dotenv import load_dotenv
 
 from composer_api import ComposerAuthError, ComposerAPIError, get_symphony, put_symphony
 from etf_list import ETFList, ETFListError
-from fetchers import FetcherValidationError, get_fetcher
-from liquidity import Liquidity, LiquidityError
+from fetchers import FetcherValidationError, Holding, get_fetcher
+from leveraged import describe, pick as pick_leveraged
+from liquidity import Liquidity
 from resolver import AlpacaAuthError, ResolvedTicker, Resolver
-from symphony import SymphonyWalkerError, block_tickers, rebuild_block, BlockDiff
+from symphony import (
+    BlockDiff, SymphonyWalkerError, all_tickers, block_tickers, rebuild_block, remove_ticker,
+    rename_ticker, sort_window, swap_ticker,
+)
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(message)s")
 logger = logging.getLogger(__name__)
 
 OUTPUT_DIR = Path("output")
+# About a year of trading days. A backtest can start no earlier than its newest stock allows
+MIN_HISTORY_DAYS = 252
 
 
 def validate_config(
@@ -39,18 +45,54 @@ def validate_config(
             raise ValueError(f"Symphony at index {i} missing 'id'")
         if "blocks" not in sym or not isinstance(sym["blocks"], list):
             raise ValueError(f"Symphony '{sym['id']}' missing 'blocks' list")
+        rename, remove = sym.get("rename", {}), sym.get("remove", [])
+        if not isinstance(rename, dict) or not all(
+            isinstance(t, str) and t for pair in rename.items() for t in pair
+        ):
+            raise ValueError(f'Symphony \'{sym["id"]}\': rename must look like {{"OLD": "NEW"}}')
+        if not isinstance(remove, list) or not all(isinstance(t, str) and t for t in remove):
+            raise ValueError(f'Symphony \'{sym["id"]}\': remove must look like ["OLD"]')
         for j, block in enumerate(sym["blocks"]):
-            for field in ("block_id", "group_name", "source_etf", "top_n"):
+            kinds = [k for k in ("source_etf", "sources", "replace", "leveraged") if k in block]
+            if len(kinds) > 1:
+                raise ValueError(f"Symphony '{sym['id']}', block {j}: use only one of {kinds}")
+            kind = kinds[0] if kinds else "source_etf"
+            for field in ("block_id", "group_name", kind):
                 if field not in block:
                     raise ValueError(
                         f"Symphony '{sym['id']}', block {j} missing '{field}'"
                     )
-            top_n = block["top_n"]
-            if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
-                raise ValueError(
-                    f"Symphony '{sym['id']}', block {j}: top_n must be a whole number of 1 or more"
-                )
             all_block_ids.append(block["block_id"])
+            if kind == "leveraged":
+                if block["leveraged"] not in ("long", "short"):
+                    raise ValueError(
+                        f"Symphony '{sym['id']}', block {j}: leveraged must be long or short"
+                    )
+                continue
+            if kind == "replace":
+                pairs = block["replace"]
+                if not isinstance(pairs, dict) or not pairs or not all(
+                    isinstance(t, str) and t for pair in pairs.items() for t in pair
+                ):
+                    raise ValueError(
+                        f"Symphony '{sym['id']}', block {j}: replace must look like "
+                        f'{{"OLD": "NEW"}}'
+                    )
+                continue
+            sources = block["sources"] if kind == "sources" else [block]
+            if not isinstance(sources, list) or not sources:
+                raise ValueError(f"Symphony '{sym['id']}', block {j}: sources must be a list")
+            for source in sources:
+                for field in ("source_etf", "top_n"):
+                    if field not in source:
+                        raise ValueError(
+                            f"Symphony '{sym['id']}', block {j} missing '{field}'"
+                        )
+                top_n = source["top_n"]
+                if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
+                    raise ValueError(
+                        f"Symphony '{sym['id']}', block {j}: top_n must be a whole number of 1 or more"
+                    )
 
     dupes = {bid for bid in all_block_ids if all_block_ids.count(bid) > 1}
     if dupes:
@@ -111,6 +153,108 @@ def _one_per_company(
     ]
 
 
+def _top_with_history(
+    ranked: list[ResolvedTicker], top_n: int, window: int, liquidity: Liquidity
+) -> tuple[list[ResolvedTicker], list[str]]:
+    """
+    The top_n stocks, passing over any without a year of prices, or without enough for the
+    block's ranking window if that is longer. Returns (stocks, passed over).
+    """
+    passed_over: list[str] = []
+    checked: set[str] = set()
+    while True:
+        top = [r for r in ranked if r.ticker not in passed_over][:top_n]
+        new = [r.ticker for r in top if r.ticker not in checked]
+        if not new:
+            return top, passed_over
+        checked.update(new)
+        # One extra day: a return needs the price before it
+        passed_over += liquidity.too_new(new, max(window + 1, MIN_HISTORY_DAYS))
+
+
+def _sources(block_cfg: dict) -> list[tuple[str, int]]:
+    """The (ETF, number of stocks) pairs a block is built from."""
+    if "sources" in block_cfg:
+        return [(s["source_etf"], s["top_n"]) for s in block_cfg["sources"]]
+    return [(block_cfg["source_etf"], block_cfg["top_n"])]
+
+
+def _pick(
+    etf: str, top_n: int, window: int, group_name: str,
+    resolver: Resolver, etfs: ETFList, liquidity: Liquidity,
+) -> tuple[list[ResolvedTicker], list[str]]:
+    """The top_n individual stocks of an ETF, largest first. Returns (stocks, skip log lines)."""
+    resolved, skip_lines = resolver.resolve(get_fetcher(etf)(etf), etf)
+    # Only individual stocks are added; a fund's own ETF holdings are not
+    resolved = [r for r in resolved if not etfs.is_etf(r.ticker)]
+    resolved.sort(key=lambda r: r.weight, reverse=True)
+    stocks, passed_over = _top_with_history(
+        _one_per_company(resolved, etfs, liquidity), top_n, window, liquidity
+    )
+    if passed_over:
+        logger.warning(
+            f"Block '{group_name}': under a year of prices (or too new to rank), "
+            f"not used: {', '.join(passed_over)}"
+        )
+    if not stocks:
+        raise FetcherValidationError(f"0 tradeable tickers from {etf}")
+    if len(stocks) < top_n:
+        logger.warning(
+            f"Block '{group_name}': {len(stocks)} tickers available from {etf} (requested {top_n})"
+        )
+    return stocks, skip_lines
+
+
+def _swap(
+    tree: dict, block_cfg: dict, resolver: Resolver, etfs: ETFList
+) -> list[BlockDiff]:
+    """Make the hand-picked replacements for one block. Both sides must be individual stocks."""
+    diffs = []
+    for old, new in block_cfg["replace"].items():
+        for ticker in (old, new):
+            if etfs.is_etf(ticker.replace("/", ".")) is not False:
+                raise SymphonyWalkerError(f"{ticker} is not a known individual stock")
+        found, _ = resolver.resolve([Holding(new, new, 1.0, "")], "replace")
+        if len(found) != 1:
+            raise SymphonyWalkerError(f"{new} is not tradeable")
+        diffs.append(
+            swap_ticker(tree, block_cfg["block_id"], block_cfg["group_name"], old, found[0])
+        )
+    return diffs
+
+
+def _whole_symphony(
+    tree: dict, sym_config: dict, resolver: Resolver
+) -> list[BlockDiff]:
+    """Follow ticker changes and take out dead tickers, everywhere in the symphony."""
+    diffs = []
+    for old, new in sym_config.get("rename", {}).items():
+        found, _ = resolver.resolve([Holding(new, new, 1.0, "")], "rename")
+        if len(found) != 1:
+            raise SymphonyWalkerError(f"{new} is not tradeable")
+        diffs.append(rename_ticker(tree, old, found[0]))
+    diffs += [remove_ticker(tree, ticker) for ticker in sym_config.get("remove", [])]
+    return [d for d in diffs if d.added or d.removed]
+
+
+def _leveraged(
+    tree: dict, block_cfg: dict, resolver: Resolver, etfs: ETFList, liquidity: Liquidity
+) -> BlockDiff:
+    """Refresh a list of leveraged single-stock ETFs. Other live ETFs in it are left alone."""
+    block_id, group_name = block_cfg["block_id"], block_cfg["group_name"]
+    current = block_tickers(tree, block_id, group_name)
+    funds = pick_leveraged(
+        block_cfg["leveraged"], current, resolver.tradeable(), etfs, liquidity
+    )
+    if not funds:
+        raise SymphonyWalkerError("no leveraged single-stock ETFs found")
+    found, _ = resolver.resolve([Holding(t, t, 1.0, "") for t in funds], "leveraged")
+    return rebuild_block(
+        tree, block_id, group_name, found,
+        lambda t: bool(etfs.is_etf(t)) and describe(t, etfs) is None,
+    )
+
+
 def _verify_saved(
     symphony_id: str, expected: dict, blocks: list[dict], key_id: str, key_secret: str
 ) -> list[str]:
@@ -125,6 +269,8 @@ def _verify_saved(
             if block_tickers(saved, b["block_id"], b["group_name"])
             != block_tickers(expected, b["block_id"], b["group_name"])
         ]
+        if not mismatched and all_tickers(saved) != all_tickers(expected):
+            mismatched = ["the whole symphony"]
         if not mismatched:
             break
     return mismatched
@@ -184,64 +330,55 @@ def run(
         symphony_failed = False
         diffs: list[BlockDiff] = []
 
-        for block_cfg in blocks:
-            etf = block_cfg["source_etf"]
-            top_n = block_cfg["top_n"]
-            block_id = block_cfg["block_id"]
-            group_name = block_cfg["group_name"]
-
-            # Fetch holdings
+        if not block_filter:
             try:
-                fetcher = get_fetcher(etf)
-                holdings = fetcher(etf)
-            except (ValueError, FetcherValidationError) as e:
-                logger.error(f"Block '{group_name}': fetch error — {e}")
-                symphony_failed = True
-                break
-            except Exception as e:
-                logger.error(f"Block '{group_name}': unexpected fetch error — {e}")
-                symphony_failed = True
-                break
-
-            # Resolve to US tickers
-            try:
-                resolved, skip_lines = resolver.resolve(holdings, etf)
+                diffs += _whole_symphony(updated_json, sym_config, resolver)
             except AlpacaAuthError as e:
                 logger.error(f"Alpaca auth error — aborting run: {e}")
                 return 1
             except Exception as e:
-                logger.error(f"Block '{group_name}': resolver error — {e}")
-                symphony_failed = True
-                break
+                logger.error(f"Symphony {symphony_id}: {e} — no PUT performed")
+                had_failure = True
+                continue
 
-            all_skip_lines.extend(skip_lines)
+        for block_cfg in blocks:
+            if "replace" in block_cfg or "leveraged" in block_cfg:
+                try:
+                    if "replace" in block_cfg:
+                        diffs += _swap(updated_json, block_cfg, resolver, etfs)
+                    else:
+                        diffs.append(
+                            _leveraged(updated_json, block_cfg, resolver, etfs, liquidity)
+                        )
+                except AlpacaAuthError as e:
+                    logger.error(f"Alpaca auth error — aborting run: {e}")
+                    return 1
+                except Exception as e:
+                    logger.error(f"Block '{block_cfg['group_name']}': {e}")
+                    symphony_failed = True
+                    break
+                continue
 
-            # Only individual stocks are added; a fund's own ETF holdings are not
+            block_id = block_cfg["block_id"]
+            group_name = block_cfg["group_name"]
+            picked: dict[str, ResolvedTicker] = {}  # a stock in two sources is used once
             try:
-                resolved = [r for r in resolved if not etfs.is_etf(r.ticker)]
-            except ETFListError as e:
-                logger.error(f"Block '{group_name}': cannot tell ETFs from stocks — {e}")
+                window = sort_window(updated_json, block_id, group_name)
+                for etf, top_n in _sources(block_cfg):
+                    stocks, skip_lines = _pick(
+                        etf, top_n, window, group_name, resolver, etfs, liquidity
+                    )
+                    all_skip_lines.extend(skip_lines)
+                    for r in stocks:
+                        picked.setdefault(r.ticker, r)
+            except AlpacaAuthError as e:
+                logger.error(f"Alpaca auth error — aborting run: {e}")
+                return 1
+            except Exception as e:
+                logger.error(f"Block '{group_name}': {e}")
                 symphony_failed = True
                 break
-
-            # Sort by original weight, take top_n
-            resolved.sort(key=lambda r: r.weight, reverse=True)
-            try:
-                resolved = _one_per_company(resolved, etfs, liquidity)[:top_n]
-            except LiquidityError as e:
-                logger.error(f"Block '{group_name}': cannot choose between share classes — {e}")
-                symphony_failed = True
-                break
-
-            if not resolved:
-                logger.error(f"Block '{group_name}': 0 tradeable tickers — aborting symphony")
-                symphony_failed = True
-                break
-
-            if len(resolved) < top_n:
-                logger.warning(
-                    f"Block '{group_name}': {len(resolved)} tickers available (requested {top_n})"
-                )
+            resolved = list(picked.values())
 
             # Rebuild block
             try:
